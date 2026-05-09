@@ -1,0 +1,30 @@
+{
+  "name": "@reloaded/viewer",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "next build",
+    "dev": "next dev -p 3001",
+    "start": "next start -p 3001",
+    "type-check": "tsc --noEmit",
+    "lint": "eslint app components lib",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@reloaded/db": "workspace:*",
+    "@reloaded/shared": "workspace:*",
+    "@reloaded/viewer-sdk": "workspace:*",
+    "next": "^15.0.2",
+    "playcanvas": "^2.1.0",
+    "react": "^19.0.0-rc-69d4b800-20241021",
+    "react-dom": "^19.0.0-rc-69d4b800-20241021"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.0.0-beta.3",
+    "@types/node": "^22.7.4",
+    "@types/react": "^18.3.11",
+    "@types/react-dom": "^18.3.1",
+    "tailwindcss": "^4.0.0-beta.3",
+    "typescript": "^5.6.2"
+  }
+}

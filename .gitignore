@@ -1,0 +1,58 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+.next/
+.turbo/
+*.tsbuildinfo
+
+# Environment
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.example.json
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Testing
+coverage/
+.nyc_output/
+
+# Prisma
+packages/db/prisma/migrations/dev/
+
+# Local data
+docker/data/
+*.sqlite
+*.db
+
+# OS
+Thumbs.db
+
+# Cache
+.cache/
+.eslintcache
+.parcel-cache/
+
+# Sentry
+.sentryclirc
+
+# Claude Code
+.claude/

@@ -1,0 +1,477 @@
+// Reloaded Realestate — DB Schema
+// Multi-tenant via tenant_id with RLS at Postgres level
+// Dual vertical: REAL_ESTATE (agencies) + HOSPITALITY (B&B, hotels, property managers)
+// Pricing: flexible per-tour with size tiers, optional subscription overlay
+
+generator client {
+  provider = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [pgcrypto, uuid_ossp(map: "uuid-ossp")]
+}
+
+// ============================================================================
+// TENANCY & USERS
+// ============================================================================
+
+model Tenant {
+  id            String       @id @default(uuid()) @db.Uuid
+  slug          String       @unique
+  name          String
+  vertical      Vertical     // REAL_ESTATE | HOSPITALITY
+  brandConfig   Json         @default("{}")
+  customDomain  String?      @unique
+
+  // Billing
+  billingMode      BillingMode @default(PAY_PER_TOUR)
+  stripeCustomerId String?     @unique
+  subscriptionId   String?
+
+  // Lifecycle
+  status        TenantStatus @default(TRIAL)
+  trialEndsAt   DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  users         User[]
+  properties    Property[]
+  tours         Tour[]
+  apiKeys       ApiKey[]
+  invoices      Invoice[]
+  pricingTiers  PricingTierConfig[]
+
+  @@index([slug])
+  @@index([status])
+  @@map("tenants")
+}
+
+model User {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  email       String   @unique
+  name        String?
+  role        UserRole @default(MEMBER)
+
+  // Better Auth integration
+  emailVerified DateTime?
+  image         String?
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sessions    Session[]
+  accounts    Account[]
+
+  @@index([tenantId])
+  @@map("users")
+}
+
+// Better Auth tables
+model Session {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  token     String   @unique
+  expiresAt DateTime
+  ipAddress String?
+  userAgent String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model Account {
+  id                String   @id @default(uuid()) @db.Uuid
+  userId            String   @db.Uuid
+  providerId        String
+  accountId         String
+  password          String?  // for email/password auth
+  accessToken       String?
+  refreshToken      String?
+  idToken           String?
+  expiresAt         DateTime?
+
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, accountId])
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Verification {
+  id         String   @id @default(uuid()) @db.Uuid
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+
+  @@unique([identifier, value])
+  @@map("verifications")
+}
+
+model ApiKey {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @db.Uuid
+  name        String
+  hashedKey   String    @unique
+  prefix      String    // first 8 chars, for UI display
+  scopes      String[]  // ["tours:read", "tours:write", ...]
+  lastUsedAt  DateTime?
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("api_keys")
+}
+
+// ============================================================================
+// PROPERTIES & TOURS
+// ============================================================================
+
+// Property = unit being captured. For real estate: a listing. For hospitality: a B&B/room/structure.
+model Property {
+  id            String         @id @default(uuid()) @db.Uuid
+  tenantId      String         @db.Uuid
+  publicSlug    String         @unique @default(uuid()) @db.Uuid
+  title         String
+  type          PropertyType   // APARTMENT, HOUSE, VILLA, BNB, HOTEL_ROOM, etc.
+  status        PropertyStatus @default(DRAFT)
+
+  // Sizing — drives pricing tier
+  sizeM2        Int?           // square meters
+  rooms         Int?
+  floors        Int?           @default(1)
+
+  // Location
+  address       String?
+  city          String?
+  region        String?
+  country       String         @default("IT")
+  lat           Float?
+  lng           Float?
+
+  // Real estate specific
+  askingPrice   Int?           // in euro cents
+  mlsId         String?
+
+  // Hospitality specific
+  bookingUrl    String?        // link to Airbnb/Booking listing
+  externalId    String?        // host's internal id
+
+  // Free-form
+  metadata      Json           @default("{}")
+
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  publishedAt   DateTime?
+  archivedAt    DateTime?
+
+  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tours         Tour[]
+
+  @@index([tenantId])
+  @@index([publicSlug])
+  @@index([status])
+  @@map("properties")
+}
+
+// Tour = a specific 3DGS capture+training+publish run for a Property.
+// A Property can have multiple tours over time (re-capture, seasonal updates).
+model Tour {
+  id              String     @id @default(uuid()) @db.Uuid
+  tenantId        String     @db.Uuid
+  propertyId      String     @db.Uuid
+
+  status          TourStatus @default(DRAFT)
+  // DRAFT -> UPLOADING -> QUEUED -> COLMAP -> TRAINING -> POSTPROCESS -> READY | FAILED
+
+  // Source assets (R2 keys)
+  uploadBundleKey String?    // path to uploaded video/photos zip
+  sourceFormat    SourceFormat?
+
+  // Training output
+  splatManifestKey String?   // R2 key for streamed LOD manifest.json
+  splatPlyKey     String?    // optional raw .ply for download
+  thumbnailKey    String?
+  posterKey       String?    // larger preview image
+
+  // Viewer config
+  hotspots        Json       @default("[]")  // array of {id, position, label, description, ...}
+  walkpoints      Json       @default("[]")  // predefined camera positions
+  branding        Json       @default("{}")  // override tenant branding for this tour
+
+  // Pricing snapshot (locked at publish time)
+  pricingTier     PricingTier?
+  priceCents      Int?
+  invoiceItemId   String?
+
+  // Quality
+  gaussianCount     Int?
+  trainingDurationSec Int?
+  totalSizeMB       Float?
+  qualityScore      Float?   // PSNR or similar, 0-1
+
+  // Lifecycle
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  publishedAt     DateTime?
+  expiresAt       DateTime?  // for time-limited hosting
+
+  // Relations
+  tenant          Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  property        Property   @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  jobs            Job[]
+  views           TourView[]
+
+  @@index([tenantId])
+  @@index([propertyId])
+  @@index([status])
+  @@map("tours")
+}
+
+// View tracking for analytics
+model TourView {
+  id           String   @id @default(uuid()) @db.Uuid
+  tourId       String   @db.Uuid
+  sessionId    String   // anonymous session
+  durationSec  Int?
+  device       String?  // mobile|desktop|tablet
+  country      String?
+  referrer     String?
+  createdAt    DateTime @default(now())
+
+  tour         Tour     @relation(fields: [tourId], references: [id], onDelete: Cascade)
+
+  @@index([tourId])
+  @@index([createdAt])
+  @@map("tour_views")
+}
+
+// ============================================================================
+// JOBS & PROCESSING
+// ============================================================================
+
+model Job {
+  id          String     @id @default(uuid()) @db.Uuid
+  tenantId    String     @db.Uuid
+  tourId      String     @db.Uuid
+  type        JobType
+  status      JobStatus  @default(PENDING)
+
+  // Worker tracking
+  bullJobId   String?
+  podId       String?    // RunPod pod id
+  podRegion   String?
+  gpuType     String?
+
+  // Timing
+  queuedAt    DateTime   @default(now())
+  startedAt   DateTime?
+  finishedAt  DateTime?
+
+  // Output
+  result      Json?
+  error       String?
+  logsKey     String?    // R2 key for full logs
+
+  // Cost tracking
+  costCents   Int?
+  costUsd     Float?
+
+  // Retry
+  attempts    Int        @default(0)
+  maxAttempts Int        @default(3)
+
+  tour        Tour       @relation(fields: [tourId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([tourId])
+  @@index([status])
+  @@index([type, status])
+  @@map("jobs")
+}
+
+// ============================================================================
+// BILLING
+// ============================================================================
+
+model Invoice {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @db.Uuid
+  stripeInvoiceId String?       @unique
+  number          String?       @unique
+  status          InvoiceStatus @default(DRAFT)
+
+  amountCents     Int
+  taxCents        Int           @default(0)
+  totalCents      Int
+  currency        String        @default("eur")
+
+  periodStart     DateTime?
+  periodEnd       DateTime?
+
+  pdfUrl          String?
+  hostedInvoiceUrl String?
+
+  paidAt          DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([status])
+  @@map("invoices")
+}
+
+// ============================================================================
+// PRICING — DB-driven, with optional per-tenant overrides + versioning.
+// ============================================================================
+
+// One row per (vertical, tier, [tenant], validity window). The pricing engine
+// reads these at runtime, prefers tenant-scoped rows, falls back to global
+// defaults (tenantId = NULL). validFrom/validUntil let us schedule price
+// changes without a deploy.
+model PricingTierConfig {
+  id          String       @id @default(uuid()) @db.Uuid
+  vertical    Vertical
+  tier        PricingTier
+  label       String
+  // Inclusive upper bound in m². NULL = unbounded (XL catch-all).
+  maxSizeM2   Int?
+  priceCents  Int
+  currency    String       @default("eur")
+
+  // NULL = global default. Set = per-tenant override (enterprise pricing,
+  // promo codes, A/B test buckets).
+  tenantId    String?      @db.Uuid
+
+  // Versioning window
+  validFrom   DateTime     @default(now())
+  validUntil  DateTime?
+
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  tenant      Tenant?      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([vertical, tier])
+  @@index([tenantId, vertical])
+  @@index([validFrom, validUntil])
+  @@map("pricing_tier_config")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum Vertical {
+  REAL_ESTATE
+  HOSPITALITY
+}
+
+enum TenantStatus {
+  TRIAL
+  ACTIVE
+  PAUSED
+  SUSPENDED
+  CANCELED
+}
+
+enum BillingMode {
+  PAY_PER_TOUR
+  SUBSCRIPTION
+  HYBRID
+  ENTERPRISE
+}
+
+enum UserRole {
+  OWNER
+  ADMIN
+  MEMBER
+  CAPTURE     // mobile-only, can only upload captures
+}
+
+enum PropertyType {
+  APARTMENT
+  HOUSE
+  VILLA
+  COMMERCIAL
+  LAND
+  BNB
+  HOTEL_ROOM
+  HOTEL_PROPERTY
+  SHORT_TERM_RENTAL
+  OTHER
+}
+
+enum PropertyStatus {
+  DRAFT
+  ACTIVE
+  SOLD
+  RENTED
+  ARCHIVED
+}
+
+enum TourStatus {
+  DRAFT
+  UPLOADING
+  QUEUED
+  COLMAP
+  TRAINING
+  POSTPROCESS
+  READY
+  FAILED
+}
+
+enum SourceFormat {
+  VIDEO
+  PHOTOS
+  MIXED
+}
+
+enum JobType {
+  COLMAP
+  TRAIN
+  POSTPROCESS
+  THUMBNAIL
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  SUCCESS
+  FAILED
+  CANCELED
+}
+
+enum PricingTier {
+  XS    // up to 50m2  (e.g. studio, single BNB room)
+  S     // 50-100m2    (bilocale, small BNB)
+  M     // 100-150m2   (trilocale, medium BNB)
+  L     // 150-250m2   (quadrilocale, villa, large BNB)
+  XL    // 250m2+      (commercial, hotel, large villa)
+}
+
+enum InvoiceStatus {
+  DRAFT
+  OPEN
+  PAID
+  VOID
+  UNCOLLECTIBLE
+}

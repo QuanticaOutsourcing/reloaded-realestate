@@ -1,0 +1,26 @@
+{
+  "name": "@reloaded/viewer-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "type-check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@reloaded/shared": "workspace:*"
+  },
+  "peerDependencies": {
+    "playcanvas": "^2.1.0"
+  },
+  "devDependencies": {
+    "playcanvas": "^2.1.0",
+    "typescript": "^5.6.2"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./controls": "./src/controls.ts",
+    "./hotspots": "./src/hotspots.ts",
+    "./manifest": "./src/manifest.ts"
+  }
+}

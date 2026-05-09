@@ -1,0 +1,54 @@
+# RunPod GPU pod image for Reloaded 3DGS pipeline.
+# Build & push to a registry, then point RUNPOD_TEMPLATE_ID at it.
+#
+# Base: nvidia/cuda 12.1 with Ubuntu 22.04 + Python 3.11
+# Provides: ffmpeg, COLMAP (CUDA), gsplat, AWS CLI for R2, splat-transform,
+# and the entrypoint that orchestrates one-shot jobs and exits.
+#
+# The container runs `entrypoint.sh` once and exits — RunPod marks the pod
+# EXITED, the worker polls until it sees that status and then reads the
+# deterministic output keys from R2.
+
+FROM nvidia/cuda:12.1.0-devel-ubuntu22.04 AS base
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    NODE_VERSION=20
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential cmake git wget curl ca-certificates unzip gnupg \
+      python3.11 python3.11-venv python3-pip \
+      ffmpeg awscli \
+      libboost-all-dev libeigen3-dev libsuitesparse-dev libfreeimage-dev \
+      libgoogle-glog-dev libgflags-dev libglew-dev libqt5opengl5-dev qtbase5-dev \
+      libcgal-dev libceres-dev libcurl4-openssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN ln -sf /usr/bin/python3.11 /usr/bin/python && \
+    ln -sf /usr/bin/python3.11 /usr/bin/python3
+
+# Node 20 + @playcanvas/splat-transform CLI for postprocess jobs.
+RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
+    apt-get install -y --no-install-recommends nodejs && \
+    npm install -g @playcanvas/splat-transform && \
+    rm -rf /var/lib/apt/lists/*
+
+# Build COLMAP from source with CUDA support.
+ARG COLMAP_VERSION=3.10
+RUN git clone --depth 1 --branch ${COLMAP_VERSION} https://github.com/colmap/colmap.git /tmp/colmap && \
+    cmake -S /tmp/colmap -B /tmp/colmap/build \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_CUDA_ARCHITECTURES="80;86;89" \
+    && cmake --build /tmp/colmap/build -j"$(nproc)" --target install \
+    && rm -rf /tmp/colmap
+
+WORKDIR /scripts
+COPY python/requirements.txt /scripts/requirements.txt
+RUN pip install --upgrade pip && pip install -r /scripts/requirements.txt
+
+COPY python/ /scripts/python/
+COPY entrypoint.sh /scripts/entrypoint.sh
+RUN chmod +x /scripts/entrypoint.sh
+
+ENTRYPOINT ["/scripts/entrypoint.sh"]
